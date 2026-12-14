@@ -216,12 +216,15 @@ fi
 # --- keep the system log across reboots (up to 50 MB): the journal is in memory only by default, so what a Pi did before it was restarted was lost ---
 journald_conf="$JOURNALD_DIR/famhomebase.conf"
 before=$(cksum < "$journald_conf" 2>/dev/null || true)
+units_before=$changed_units # (a changed log setting is no reason to restart the other units)
 write_unit "$journald_conf" <<UNIT_EOF
 [Journal]
 Storage=persistent
 SystemMaxUse=50M
 UNIT_EOF
+changed_units=$units_before
 mkdir -p "$JOURNAL_LOG_DIR" 2>/dev/null
+chgrp systemd-journal "$JOURNAL_LOG_DIR" 2>/dev/null; chmod 2755 "$JOURNAL_LOG_DIR" 2>/dev/null
 [ "$before" != "$(cksum < "$journald_conf" 2>/dev/null || true)" ] && "$SYSTEMCTL" restart systemd-journald >/dev/null 2>&1
 
 # --- the kiosk: cage and the browser, a system service of its own user, on the first virtual terminal ----------------------------------------

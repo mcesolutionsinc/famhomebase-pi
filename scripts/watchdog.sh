@@ -47,33 +47,45 @@ mkdir -p "$S" 2>/dev/null || { jlog error state "cannot make $S"; exit 0; }
 
 PORT=$(getenv FAMHOMEBASE_PORT)
 case "$PORT" in ''|*[!0-9]*) PORT=80 ;; esac
-BASE="http://127.0.0.1:$PORT"
+# the address the display's web server listens on (run.sh: FAMHOMEBASE_BIND, 127.0.0.1 unless set; 0.0.0.0 means every address, so this one works)
+BIND=$(getenv FAMHOMEBASE_BIND)
+case "$BIND" in ''|0.0.0.0) BIND=127.0.0.1 ;; esac
+BASE="http://$BIND:$PORT"
 
 uptime_s=$(awk '{ print int($1) }' "$UPTIME_FILE" 2>/dev/null)
 case "$uptime_s" in ''|*[!0-9]*) uptime_s=0 ;; esac
 # the first minutes after a boot are for the boot: the display's web server and the browser are still starting
 [ "$uptime_s" -ge 180 ] || exit 0
 
-reboot_now() { # the reason; at most one reboot in REBOOT_GAP_HOURS
+reboot_now() { # the reason; at most one reboot in REBOOT_GAP_HOURS. Returns 0 if it rebooted, 1 if the limit held it back (the rung is then tried again next minute)
   last=$(num last_reboot)
   if [ "$last" -gt 0 ] && [ $((now - last)) -lt $((REBOOT_GAP_HOURS * 3600)) ]; then
-    jlog warn reboot_held "$1: a reboot is due, but this script made one $(((now - last) / 60)) minutes ago, so it waits"
-    return
+    if [ ! -e "$S/held_logged" ]; then
+      touch "$S/held_logged"
+      jlog warn reboot_held "$1: a reboot is due, but this script made one $(((now - last) / 60)) minutes ago, so it waits and tries again"
+    fi
+    return 1
   fi
   echo "$now" > "$S/last_reboot"
+  # the new boot starts its own ladders: a network that is still down gets its Wi-Fi and NetworkManager rungs again before the next reboot is due
+  rm -f "$S/down_since" "$S/down_step" "$S/stuck_since" "$S/stuck_step" "$S/held_logged"
   jlog warn reboot "$1: rebooting"
   "$SYSTEMCTL" reboot
 }
 
 # --- 1. the cloud ------------------------------------------------------------------------------------------------------------------------
-if ! "$CURL" -sf -m 8 -o /dev/null "$BASE/api/famhomebase/health"; then
+# Not reachable = the web server could not connect to the cloud or timed out (000: no answer at all, 502, 504). Any other answer, even an error
+# from the cloud, means the network works: a cloud outage is not something a Wi-Fi toggle or a reboot can fix.
+code=$("$CURL" -s -m 8 -o /dev/null -w '%{http_code}' "$BASE/api/famhomebase/health" 2>/dev/null)
+case "$code" in 000|502|504|'') reachable=0 ;; *) reachable=1 ;; esac
+if [ "$reachable" -eq 0 ]; then
   if [ ! -s "$S/down_since" ]; then
     echo "$now" > "$S/down_since"; echo 0 > "$S/down_step"
     jlog warn cloud_unreachable "the cloud cannot be reached through the display's web server"
   fi
   since=$(num down_since); step=$(num down_step); mins=$(((now - since) / 60))
   if [ "$mins" -ge "$REBOOT_MIN" ] && [ "$step" -lt 3 ]; then
-    echo 3 > "$S/down_step"; reboot_now "no cloud for $mins minutes"
+    reboot_now "no cloud for $mins minutes" && echo 3 > "$S/down_step"
   elif [ "$mins" -ge "$NM_MIN" ] && [ "$step" -lt 2 ]; then
     echo 2 > "$S/down_step"; jlog warn restart_network "no cloud for $mins minutes: restarting NetworkManager"
     "$SYSTEMCTL" restart NetworkManager
@@ -85,7 +97,9 @@ if ! "$CURL" -sf -m 8 -o /dev/null "$BASE/api/famhomebase/health"; then
 fi
 if [ -s "$S/down_since" ]; then
   jlog info cloud_back "the cloud is reachable again after $((($now - $(num down_since)) / 60)) minutes"
-  rm -f "$S/down_since" "$S/down_step"
+  rm -f "$S/down_since" "$S/down_step" "$S/held_logged"
+  # an outage is not time the page could have been seen in: the 24-hour window for a running display starts again
+  [ "$(num last_status)" -gt 0 ] && echo "$now" > "$S/last_status"
 fi
 
 # --- 2. the page ------------------------------------------------------------------------------------------------------------------------
@@ -96,6 +110,8 @@ started_s=$(date -d "$started" +%s 2>/dev/null) || started_s=0
 # a container that was just started has no log of the last STALE_MIN minutes to judge by
 [ "$started_s" -gt 0 ] && [ $((now - started_s)) -ge $((STALE_MIN * 60)) ] || exit 0
 log=$("$DOCKER" logs --since "${STALE_MIN}m" "$NAME" 2>&1) || { jlog warn container "cannot read the display container's log: not checking the page"; exit 0; }
+# this script's own health check is in that log every minute: if it is not, the log is not recording requests and its silence proves nothing
+printf '%s\n' "$log" | grep -q 'GET /api/famhomebase/health' || { jlog warn container "the display container's log shows no requests, not even this check's: not judging the page"; exit 0; }
 if printf '%s\n' "$log" | grep -q 'POST /api/famhomebase/device/status'; then
   echo "$now" > "$S/last_status"
   if [ -s "$S/stuck_since" ]; then jlog info page_back "the page is sending its status again"; rm -f "$S/stuck_since" "$S/stuck_step"; fi
@@ -114,6 +130,6 @@ if [ "$step" -lt 1 ]; then
     jlog warn no_kiosk "no status from the page for $STALE_MIN minutes, and this is not a kiosk install: nothing to restart"
   fi
 elif [ "$step" -lt 2 ] && [ $((now - since)) -ge $((STUCK_REBOOT_MIN * 60)) ]; then
-  echo 2 > "$S/stuck_step"; reboot_now "no status from the page, still, $STUCK_REBOOT_MIN minutes after the kiosk was restarted"
+  reboot_now "no status from the page, still, $STUCK_REBOOT_MIN minutes after the kiosk was restarted" && echo 2 > "$S/stuck_step"
 fi
 exit 0

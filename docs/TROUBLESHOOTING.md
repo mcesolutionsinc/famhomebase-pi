@@ -97,7 +97,9 @@ one step at a time:
 | The cloud is fine but the page sent no status for 10 minutes | restarts the kiosk (the browser) |
 | ...and still none 15 minutes later | reboots |
 
-It reboots at most once every 6 hours, so a fault a reboot cannot fix never turns into a boot loop. A display that has not been paired, or was removed on the
+"No cloud" means the Pi could not connect to it or timed out; an error the cloud itself sends back is not counted, because the Wi-Fi is fine then and a
+restart would not help. It reboots at most once every 6 hours (a reboot that is held back by that is tried again as soon as the time has passed), so a fault a
+reboot cannot fix never turns into a boot loop. After a reboot the steps start again from the first. A display that has not been paired, or was removed on the
 website, is left alone. Each step is one JSON line: `journalctl -u famhomebase-watchdog --no-pager --since yesterday`, and `systemctl list-timers famhomebase-watchdog`
 shows it is running. The system log is kept across reboots (up to 50 MB), so `journalctl -b -1` shows what happened before the last restart.
 
