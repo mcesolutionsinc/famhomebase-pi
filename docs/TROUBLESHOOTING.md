@@ -84,6 +84,23 @@ touched. Tell us in an issue with the log lines.
 
 **The pairing page says "You have no displays yet"**: make a display on the website first (Displays, New display); the code is kept.
 
+## It stopped updating (Wi-Fi dropped, or the page froze)
+
+A display looks after itself. Once a minute the Pi checks that it can reach the cloud and that the page is still sending its status, and it fixes what it can,
+one step at a time:
+
+| What it sees | What it does |
+|---|---|
+| No cloud for 5 minutes | switches the Wi-Fi radio off and on |
+| ...10 minutes | restarts NetworkManager |
+| ...20 minutes | reboots |
+| The cloud is fine but the page sent no status for 10 minutes | restarts the kiosk (the browser) |
+| ...and still none 15 minutes later | reboots |
+
+It reboots at most once every 6 hours, so a fault a reboot cannot fix never turns into a boot loop. A display that has not been paired, or was removed on the
+website, is left alone. Each step is one JSON line: `journalctl -u famhomebase-watchdog --no-pager --since yesterday`, and `systemctl list-timers famhomebase-watchdog`
+shows it is running. The system log is kept across reboots (up to 50 MB), so `journalctl -b -1` shows what happened before the last restart.
+
 ## Still stuck?
 
 [Open an issue](../../../issues/new/choose) with `journalctl -u famhomebase --no-pager -n 100` and `docker ps`.

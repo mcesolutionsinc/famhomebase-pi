@@ -38,6 +38,8 @@ SYSTEMD_DIR=${FAMHOMEBASE_SYSTEMD_DIR:-/etc/systemd/system}
 NM_DIR=${FAMHOMEBASE_NM_CONF_DIR:-/etc/NetworkManager/conf.d} # (the tests point these at a scratch folder)
 NET_DIR=${FAMHOMEBASE_NET_DIR:-/sys/class/net}
 POLICY_DIRS=${FAMHOMEBASE_CHROMIUM_POLICY_DIRS:-/etc/chromium/policies/managed /etc/chromium-browser/policies/managed} # (older Raspberry Pi OS: chromium-browser)
+JOURNALD_DIR=${FAMHOMEBASE_JOURNALD_DIR:-/etc/systemd/journald.conf.d}
+JOURNAL_LOG_DIR=${FAMHOMEBASE_JOURNAL_LOG_DIR:-/var/log/journal}
 KIOSK_USER=famhomebase-kiosk
 
 jlog() { printf '{"ts":"%s","level":"%s","component":"host-setup","msg":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$(printf '%s' "$2" | tr '"\\' "'/")"; }
@@ -186,6 +188,41 @@ RandomizedDelaySec=30min
 [Install]
 WantedBy=timers.target
 UNIT_EOF
+
+# --- the watchdog: once a minute, brings a display back that has lost its Wi-Fi or whose page has stopped (watchdog.sh) ----------------------
+if [ -f "$LIB/watchdog.sh" ]; then
+  write_unit "$SYSTEMD_DIR/famhomebase-watchdog.service" <<UNIT_EOF
+[Unit]
+Description=FamHomeBase: check that the display can reach the cloud and is running, and fix it if not
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh "$LIB/watchdog.sh"
+UNIT_EOF
+  write_unit "$SYSTEMD_DIR/famhomebase-watchdog.timer" <<UNIT_EOF
+[Unit]
+Description=FamHomeBase: the watchdog, every minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT_EOF
+fi
+
+# --- keep the system log across reboots (up to 50 MB): the journal is in memory only by default, so what a Pi did before it was restarted was lost ---
+journald_conf="$JOURNALD_DIR/famhomebase.conf"
+before=$(cksum < "$journald_conf" 2>/dev/null || true)
+write_unit "$journald_conf" <<UNIT_EOF
+[Journal]
+Storage=persistent
+SystemMaxUse=50M
+UNIT_EOF
+mkdir -p "$JOURNAL_LOG_DIR" 2>/dev/null
+[ "$before" != "$(cksum < "$journald_conf" 2>/dev/null || true)" ] && "$SYSTEMCTL" restart systemd-journald >/dev/null 2>&1
 
 # --- the kiosk: cage and the browser, a system service of its own user, on the first virtual terminal ----------------------------------------
 kiosk_unit="$SYSTEMD_DIR/famhomebase-kiosk.service"
@@ -413,6 +450,7 @@ fi
 if "$SYSTEMCTL" daemon-reload >/dev/null 2>&1; then
   "$SYSTEMCTL" enable docker.service >/dev/null 2>&1 || true
   "$SYSTEMCTL" enable famhomebase.service famhomebase-update.timer >/dev/null 2>&1
+  [ -f "$SYSTEMD_DIR/famhomebase-watchdog.timer" ] && "$SYSTEMCTL" enable famhomebase-watchdog.timer >/dev/null 2>&1
   [ -f "$SYSTEMD_DIR/famhomebase-image-load.service" ] && "$SYSTEMCTL" enable famhomebase-image-load.service >/dev/null 2>&1
   [ -f "$SYSTEMD_DIR/famhomebase-bootconfig.service" ] && "$SYSTEMCTL" enable famhomebase-bootconfig.service >/dev/null 2>&1
   if [ "$kiosk" -eq 1 ]; then
@@ -425,6 +463,9 @@ if "$SYSTEMCTL" daemon-reload >/dev/null 2>&1; then
   fi
   if [ "$START" -eq 1 ]; then
     "$SYSTEMCTL" start famhomebase-update.timer >/dev/null 2>&1
+    if [ -f "$SYSTEMD_DIR/famhomebase-watchdog.timer" ]; then
+      if [ "$changed_units" -eq 1 ]; then "$SYSTEMCTL" restart famhomebase-watchdog.timer >/dev/null 2>&1; else "$SYSTEMCTL" start famhomebase-watchdog.timer >/dev/null 2>&1; fi
+    fi
     if [ "$kiosk" -eq 1 ] && [ -f "$SYSTEMD_DIR/famhomebase-splash.path" ]; then
       # a changed unit needs the running watch restarted, or it keeps the old one until the next boot
       if [ "$changed_units" -eq 1 ]; then "$SYSTEMCTL" restart famhomebase-splash.path >/dev/null 2>&1; else "$SYSTEMCTL" start famhomebase-splash.path >/dev/null 2>&1; fi
