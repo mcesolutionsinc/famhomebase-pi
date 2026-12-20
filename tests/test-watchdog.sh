@@ -45,6 +45,7 @@ printf '500.00 400.00\n' > "$WORK/uptime.mid"
 date -u -d "@$((NOW - 7200))" +%Y-%m-%dT%H:%M:%S.000000000Z > "$WORK/started"
 PROBE_LINE='127.0.0.1 - - [x] "GET /api/famhomebase/health HTTP/1.1" 200 5 "-" "curl"'
 STATUS_LINE='127.0.0.1 - - [x] "POST /api/famhomebase/device/status HTTP/1.1" 200 5 "-" "x"'
+status_line() { printf '127.0.0.1 - - [x] "POST /api/famhomebase/device/status HTTP/1.1" %s 5 "-" "x"\n' "$1"; }
 
 reset() { rm -rf "$WORK/state" "$WORK/code" "$WORK/cloud_ok" "$WORK/nokiosk" "$WORK/docker_fail" "$WORK/dockerlog"; : > "$CALLS"; }
 # run AT (seconds after NOW) with an uptime file
@@ -110,7 +111,7 @@ reset; run 0 "$WORK/uptime.short"; run 1300 "$WORK/uptime.short"
 check "in the first 3 minutes after a boot it does nothing at all" "[ ! -s $CALLS ] && [ ! -e $WORK/state/watchdog/down_since ]"
 reset; touch "$WORK/cloud_ok"; mkdir -p "$WORK/state/watchdog"; echo $((NOW - 3600)) > "$WORK/state/watchdog/last_status"
 run 0 "$WORK/uptime.mid"
-check "cloud fine, up 8 minutes: the page is not judged yet" "[ \$(calls docker) = 0 ]"
+check "cloud fine, up 8 minutes: the page is not judged yet" "[ \$(calls 'docker inspect') = 0 ]"
 
 # --- the page ---
 reset; touch "$WORK/cloud_ok"; : > "$WORK/out"; printf "%s\n%s\n" "$PROBE_LINE" "$STATUS_LINE" > "$WORK/dockerlog"
@@ -141,6 +142,27 @@ reset; touch "$WORK/cloud_ok" "$WORK/docker_fail"; mkdir -p "$WORK/state/watchdo
 check "docker cannot be asked: it says so and does nothing (a silent log is not proof of a stuck page)" "[ \$(calls 'systemctl restart') = 0 ] && grep -q '\"action\":\"container\"' $WORK/out"
 reset; touch "$WORK/cloud_ok" "$WORK/nokiosk"; mkdir -p "$WORK/state/watchdog"; echo $((NOW - 600)) > "$WORK/state/watchdog/last_status"; : > "$WORK/out"; echo "$PROBE_LINE" > "$WORK/dockerlog"; run 0
 check "no kiosk service (not a kiosk install): nothing to restart, and it says so" "[ \$(calls 'systemctl restart') = 0 ] && grep -q '\"action\":\"no_kiosk\"' $WORK/out"
+
+# --- no extra traffic while the page's own status posts prove the cloud reachable ---
+reset; : > "$WORK/out"; status_line 200 > "$WORK/dockerlog"; run 0; run 60
+check "a status post that got 200 in the log: no health check is made, nothing is done" "[ \$(calls curl) = 0 ] && [ \$(calls nmcli) = 0 ] && [ \$(calls 'systemctl restart') = 0 ]"
+check "that is the page working: its last status is noted, and no 'shows no requests' warning" "[ \$(cat $WORK/state/watchdog/last_status) = $((NOW + 60)) ] && ! grep -q 'shows no requests' $WORK/out"
+reset; status_line 401 > "$WORK/dockerlog"; run 0
+check "a status post the cloud itself refused (401) still proves the network: no health check" "[ \$(calls curl) = 0 ]"
+reset; status_line 502 > "$WORK/dockerlog"; run 0
+check "a status post that failed (502): the health check is made" "[ \$(calls curl) = 1 ]"
+reset; { status_line 200; status_line 504; } > "$WORK/dockerlog"; run 0
+check "the latest status post counts: a 200 followed by a 504 means the health check is made" "[ \$(calls curl) = 1 ]"
+reset; { status_line 504; status_line 200; } > "$WORK/dockerlog"; run 0
+check "the latest status post counts: a 504 followed by a 200 means no health check" "[ \$(calls curl) = 0 ]"
+reset; echo "$PROBE_LINE" > "$WORK/dockerlog"; run 0
+check "no status post in the log at all: the health check is made" "[ \$(calls curl) = 1 ]"
+reset; touch "$WORK/docker_fail"; run 0
+check "the log cannot be read: the health check is made" "[ \$(calls curl) = 1 ]"
+reset; : > "$WORK/out"; status_line 502 > "$WORK/dockerlog"; run 0; run 300
+check "failed status posts and no cloud: the ladder still climbs (Wi-Fi rung after 5 minutes)" "[ \$(calls 'nmcli radio wifi off') = 1 ]"
+reset; status_line 200 > "$WORK/dockerlog"; echo 'FAMHOMEBASE_PORT=8081' > "$WORK/etc/famhomebase.env"; run 0; rm "$WORK/etc/famhomebase.env"
+check "a good status post and a custom port: still no health check" "[ \$(calls curl) = 0 ]"
 
 # --- the port, and a junk state file ---
 reset; echo 'FAMHOMEBASE_PORT=8081' > "$WORK/etc/famhomebase.env"; run 0

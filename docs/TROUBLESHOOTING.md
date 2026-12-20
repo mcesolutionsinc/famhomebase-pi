@@ -87,7 +87,8 @@ touched. Tell us in an issue with the log lines.
 ## It stopped updating (Wi-Fi dropped, or the page froze)
 
 A display looks after itself. Once a minute the Pi checks that it can reach the cloud and that the page is still sending its status, and it fixes what it can,
-one step at a time:
+one step at a time. While the page is sending its status and the cloud is answering, the Pi makes no extra call to the cloud: the display's own web server log
+already shows it works. Only when the status stops or fails does the Pi ask the cloud directly, once a minute (so a Wi-Fi drop is noticed within about 5 minutes):
 
 | What it sees | What it does |
 |---|---|
